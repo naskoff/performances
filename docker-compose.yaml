@@ -1,0 +1,97 @@
+services:
+# Sample HTTP service
+  httpbin:
+    image: grafana/k6-httpbin
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  # The web interface and controller for the test
+  locust-master:
+    image: locustio/locust:latest
+    ports:
+      - "8089:8089" # Web UI port
+    volumes:
+      - ./tests:/home/locust # Mount your test scripts
+    command: -f /home/locust/locustfile.py --master -H http://host.docker.internal:8080
+
+  # Load generator instances
+  locust-worker-1:
+    image: locustio/locust:latest
+    volumes:
+      - ./tests:/home/locust
+    command: -f /home/locust/locustfile.py --worker --master-host locust-master -H http://host.docker.internal:8080
+
+  locust-worker-2:
+    image: locustio/locust:latest
+    volumes:
+      - ./tests:/home/locust
+    command: -f /home/locust/locustfile.py --worker --master-host locust-master -H http://host.docker.internal:8080
+
+  k6:
+    image: grafana/k6:latest
+    working_dir: /tests
+    volumes:
+      - ./k6:/tests
+    command: [ "run", "/tests/test.js" ]
+
+#  vegeta:
+#    build:
+#      context: .
+#    command:
+#      - echo "GET http://localhost/" | vegeta attack -duration=5s | tee results.bin | vegeta report
+#      - vegeta report -type=json results.bin > metrics.json
+#      - cat results.bin | vegeta plot > plot.html
+#      - cat results.bin | vegeta report -type="hist[0,100ms,200ms,300ms]"
+
+  gatling:
+    image: denvazh/gatling:latest
+    container_name: perf_gatling
+    depends_on:
+      - httpbin
+    working_dir: /opt/gatling
+    volumes:
+      - ./gatling/user-files:/opt/gatling/user-files
+      - ./gatling/results:/opt/gatling/results
+
+  influxdb:
+    image: influxdb:1.8
+    container_name: perf_influxdb
+    profiles: [ "metrics" ]
+    environment:
+      INFLUXDB_DB: gatling
+      INFLUXDB_HTTP_AUTH_ENABLED: "false"
+    ports:
+      - "8086:8086"
+    volumes:
+      - influxdb-data:/var/lib/influxdb
+
+  influx-setup:
+    image: influxdb:1.8
+    container_name: perf_influx_setup
+    profiles: [ "metrics" ]
+    depends_on:
+      - influxdb
+    entrypoint: [ "/bin/sh","-c" ]
+    command: >
+      "until wget -qO- http://influxdb:8086/ping; do echo 'waiting influx...'; sleep 1; done;
+       influx -host influxdb -port 8086 -execute 'CREATE DATABASE gatling';
+       echo 'influxdb ready';"
+    restart: "no"
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: perf_grafana
+    profiles: [ "metrics" ]
+    depends_on:
+      - influxdb
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+
+volumes:
+  influxdb-data:
